@@ -11,6 +11,7 @@ const multer = require('multer');
 const path = require('path');
 const { v4: uuidv4 } = require('uuid');
 const fs = require('fs');
+const Anthropic = require('@anthropic-ai/sdk');
 
 const app = express();
 const server = http.createServer(app);
@@ -307,6 +308,56 @@ function postResponse(p) {
     isRecommended: rankingsData.recommendedPostId === p.id,
   };
 }
+
+// =============================================
+// AI 비서 페이지
+// =============================================
+app.get('/ai-assistant', (req, res) => {
+  res.sendFile(path.join(__dirname, 'public', 'ai-assistant.html'));
+});
+
+// AI 채팅 API (스트리밍)
+app.post('/api/chat', async (req, res) => {
+  if (!process.env.ANTHROPIC_API_KEY) {
+    return res.status(500).json({ error: 'ANTHROPIC_API_KEY 환경 변수가 설정되지 않았습니다.' });
+  }
+
+  const { messages } = req.body;
+  if (!messages || !Array.isArray(messages) || messages.length === 0) {
+    return res.status(400).json({ error: '메시지 형식이 잘못되었습니다.' });
+  }
+
+  res.setHeader('Content-Type', 'text/event-stream');
+  res.setHeader('Cache-Control', 'no-cache');
+  res.setHeader('Connection', 'keep-alive');
+  res.setHeader('X-Accel-Buffering', 'no');
+
+  try {
+    const anthropic = new Anthropic();
+    const stream = anthropic.messages.stream({
+      model: 'claude-opus-4-7',
+      max_tokens: 16000,
+      system: '당신은 친절하고 유능한 개인 AI 비서입니다. 사용자의 질문에 명확하고 도움이 되게 답변해 주세요. 한국어로 질문하면 한국어로, 영어로 질문하면 영어로 답변하세요. 코드, 목록, 표 등은 마크다운 형식으로 보기 좋게 작성해 주세요.',
+      messages,
+    });
+
+    for await (const event of stream) {
+      if (event.type === 'content_block_delta' && event.delta.type === 'text_delta') {
+        res.write(`data: ${JSON.stringify({ text: event.delta.text })}\n\n`);
+      }
+    }
+    res.write('data: {"done":true}\n\n');
+    res.end();
+  } catch (err) {
+    console.error('[AI Chat Error]', err.message);
+    if (!res.headersSent) {
+      res.status(500).json({ error: err.message });
+    } else {
+      res.write(`data: ${JSON.stringify({ error: err.message })}\n\n`);
+      res.end();
+    }
+  }
+});
 
 // =============================================
 // API - 게시글
